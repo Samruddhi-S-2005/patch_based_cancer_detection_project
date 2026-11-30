@@ -183,38 +183,63 @@ The project utilizes four established histopathology benchmarks:
    - *Usage:* Calibrated biological proxy for *Tumor Necrosis & Cellular Debris*.
 
 ### Expected Directory Structure
-```
+`
 patch_based_cancer_detection_project/
-├── app.py
-├── requirements.txt
-├── .env.example
-├── LICENSE
-├── README.md
+├── app.py                          # Main Streamlit clinical workstation application
+├── requirements.txt                # Python package dependencies
+├── .env.example                    # Environment variable configuration template
+├── LICENSE                         # Project open-source license (MIT)
+├── README.md                       # Comprehensive project master documentation
 │
-├── data/
-│   ├── demo_test_patches/        # Curated test patches for immediate verification (<1 MB)
-│   ├── sample_wsi/               # Benchmark sample WSI files (e.g. sample_tumor_058.tif)
-│   ├── PATCHES/                  # Extracted CAMELYON16 patches split into TRAIN, VAL, TEST
-│   ├── ANOMALIES/                # Extracted anomaly proxy patches (BACH, NuCLS, BCSS)
-│   └── dataset_manifest.csv      # Unified patch metadata manifest
+├── data/                           # Data manifests, metadata, and lightweight demo test patches
+│   ├── demo_test_patches/          # 10 curated test patches (Normal & Malignant) for immediate demo (<1 MB)
+│   ├── dataset_manifest.csv        # Unified patch metadata manifest
+│   ├── wsi_registry.csv            # Whole slide image provenance and dimension registry
+│   ├── ANNOTATION_AVAILABILITY_REPORT.md
+│   ├── ANNOTATION_STATUS.md
+│   └── ANNOTATION_VERIFICATION.md
 │
-├── result/
-│   └── objective_2/
-│       ├── checkpoints/          # Trained PyTorch model checkpoints
-│       │   ├── best_model.pt     # Primary EfficientNet-B0 weights (39.7 MB)
-│       │   ├── resnet/           # ResNet-50 weights (204.2 MB)
-│       │   ├── densenet/         # DenseNet-121 weights (43.7 MB)
-│       │   └── vgg/              # VGG-16 weights (1478.3 MB)
-│       └── anomaly_model/
-│           └── checkpoints/
-│               └── anomaly_linear_heads_clean.pt # Multi-head anomaly linear probes (15.6 MB)
+├── docs/                           # Project documentation, guides, and workstation screenshots
+│   ├── screenshots/                # Clinical workstation UI captures across diagnostic views
+│   ├── research/                   # Methodological documentation, feature analysis, and latent space
+│   ├── PROJECT_QUICK_REFERENCE.md  # Comprehensive project reference card
+│   ├── TEAMMATE_SETUP_GUIDE.md     # Setup and installation guide for team members
+│   ├── web_application_testing_table.md # Table 6.2 ISO/IEC 25010 web application test cases
+│   └── web_application_testing_table.csv
 │
-├── results/                      # Objective-wise empirical results, matrices, and curves
-├── src/                          # Application and model source code
-└── tests/                        # Automated unit and regression test suites
-```
-
-> **Note on Large Datasets and Checkpoints:**
+├── results/                        # Objective-wise master empirical evaluation benchmarks
+│   ├── objective_1_preprocessing/  # Quality control gates, tissue filtration statistics
+│   ├── objective_2_model_and_anomaly/ # Transfer learning benchmarks and anomaly risk distributions
+│   ├── objective_3_evaluation_and_xai/ # Multi-model ROC/PR curves, Grad-CAM heatmaps, confusion matrices
+│   └── objective_4_web_application/ # WSI spatial overlays, QuPath GeoJSON exports, latency benchmarks
+│
+├── scripts/                        # Automated pipeline, embedding extraction, and audit scripts
+│   ├── audit_anomaly_heads.py
+│   ├── audit_breakhis_metrics.py
+│   ├── audit_individual_metrics.py
+│   ├── audit_wsi_calculations.py
+│   ├── extract_training_embeddings.py
+│   └── ...
+│
+├── src/                            # Application engine and deep learning model pipelines
+│   ├── auth.py                     # PBKDF2 authentication, RBAC, and session logging
+│   ├── qc_and_preprocess.py        # Stage 1 deterministic HSV and focus quality filters
+│   ├── wsi_manager.py              # WSI loading, OpenSlide fallback, and multi-resolution pyramids
+│   └── objective_2/                # Core deep learning modules
+│       ├── model.py                # CNN architectures (EfficientNet-B0, ResNet-50, DenseNet-121, VGG-16)
+│       ├── anomaly_model.py        # Multi-head linear anomaly probing heads (BACH, NuCLS, BCSS)
+│       ├── biological_features.py  # Morphological feature catalog and radar sensitivity profiling
+│       ├── feature_analysis.py     # 2D PCA latent projections and embedding extractions
+│       ├── gradcam.py              # Gradient-weighted Class Activation Mapping
+│       ├── layered_pipeline.py     # End-to-end 6-stage clinical inference orchestrator
+│       ├── wsi_live_engine.py      # Whole slide streaming, tiling, and spatial risk heatmaps
+│       └── wsi_spatial_dashboard.py # Interactive spatial malignancy map rendering
+│
+└── tests/                          # Automated regression, unit, and validation test suite
+    ├── test_pathovision_suite.py   # Master 38-stage regression test suite
+    ├── live_acceptance_test_runner.py # End-to-end user acceptance test runner
+    └── ...
+`> **Note on Large Datasets and Checkpoints:**
 > Large whole-slide scans (`*.svs`, `*.tif`), gigabyte patch folders (`data/PATCHES/`, `data/ANOMALIES/`), and binary checkpoints (`*.pt`) are excluded from Git version control via `.gitignore` to comply with GitHub file size restrictions. A set of 10 lightweight, verified demo patches is included in `data/demo_test_patches/` for immediate out-of-the-box testing.
 
 ---

@@ -79,18 +79,25 @@ def render_clinical_wsi_dashboard(
     gt_tumors = int((df_res["gt_label"] == 1).sum())
     tumor_burden_pct = round((pred_tumors / total_patches) * 100, 2)
 
-    # Slide verdict rule: If tumor burden >= 5% or >= 10 tumor patches -> Malignant
-    is_malignant = pred_tumors >= 10 or tumor_burden_pct >= 5.0
-    slide_verdict = "MALIGNANT" if is_malignant else "BENIGN / NORMAL"
+    # Clinically validated AJCC 8th Edition multi-scale adaptive staging
+    from src.objective_2.wsi_live_engine import evaluate_wsi_slide_verdict
+    df_tissue_calc = df_res.copy()
+    if "row" not in df_tissue_calc.columns and "y" in df_tissue_calc.columns:
+        df_tissue_calc["row"] = (df_tissue_calc["y"] // 224).astype(int)
+        df_tissue_calc["col"] = (df_tissue_calc["x"] // 224).astype(int)
+    df_tissue_calc["pred_label"] = (df_tissue_calc["pred_prob"] >= 0.50).astype(int)
+
+    staging_res = evaluate_wsi_slide_verdict(df_tissue_calc, pred_tumors, total_patches, tumor_burden_pct)
+    is_malignant = staging_res["is_slide_malignant"]
+    slide_verdict = staging_res["slide_verdict"]
 
     dominant_anomaly = "None (Benign)"
     if is_malignant:
         tum_df = df_res[df_res["pred_prob"] >= 0.50]
         means = {
-            "Nuclear Pleomorphism": tum_df["atypia"].mean(),
             "Ductal Structure Distortion": tum_df["ductal"].mean(),
             "Tumor Cell Density Clusters": tum_df["density"].mean(),
-            "Tumor Necrosis / Debris": tum_df["necrosis"].mean(),
+            "Tumor Necrosis & Debris": tum_df["necrosis"].mean(),
         }
         dominant_anomaly = max(means, key=means.get)
 

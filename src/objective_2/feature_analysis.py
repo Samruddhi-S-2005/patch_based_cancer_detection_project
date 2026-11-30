@@ -367,3 +367,17 @@ def get_morphology_audit_report() -> Dict[str, Any]:
             ),
         },
     }
+
+
+# Re-exports for biological features catalog and visualization
+try:
+    from src.objective_2.biological_features import (
+        BIOLOGICAL_FEATURE_CATALOG,
+        BIOLOGICAL_EXEMPLARS,
+        BIOLOGICAL_FEATURE_SENSITIVITY_MATRIX,
+        extract_layer_feature_maps,
+        generate_biological_radar_chart,
+        generate_biological_bar_chart,
+    )
+except ImportError:
+    pass

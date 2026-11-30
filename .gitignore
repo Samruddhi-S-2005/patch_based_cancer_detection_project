@@ -91,6 +91,7 @@ wandb/
 result/
 results/**/*.npy
 results/**/*.npz
+results/**/.gitkeep
 
 # Local Development Backups & Audit Archives (Preserved locally)
 backups/
@@ -98,6 +99,52 @@ project_audit/
 research_archive/
 related/
 CrowdsourcingDataset-Amgadetal2019/
+
+# Copyrighted Literature PDFs (Cited in README.md; preserved locally)
+literature_papers/
+
+# Heavy Report / Presentation Binaries & Draft Archives (Preserved locally)
+docs/archive/
+docs/final_report/*.pdf
+docs/final_report/*.docx
+docs/presentation/*.pptx
+docs/*.docx
+docs/screenshots/Screenshot *.png
+/PathoVision_AI_Phase_II_Final_Presentation_BIET_Format.pptx
+
+# Heavy Report Figures & Assets (Preserved locally)
+assets/
+paper_figures/
+
+# One-off Report Builders, Hotfix Patches & Packaging Scripts
+scripts/patch_*.py
+scripts/fix_indent.py
+scripts/update_test_36.py
+scripts/add_papers_26_to_30.py
+scripts/add_step5_pagebreak.py
+scripts/extract_page_numbers.py
+scripts/package_teammate_zip.py
+scripts/verify_teammate_zip.py
+scripts/build_exact_reference_presentation.py
+scripts/build_full_report.py
+scripts/build_perfect_dataset_word_tables.py
+scripts/build_proper_downloadable_word_table.py
+scripts/build_revised_presentation.py
+scripts/compile_and_sync_report.py
+scripts/convert_docx_to_pdf.py
+scripts/generate_clean_preprocessing_figure.py
+scripts/generate_dataset_word_tables.py
+scripts/generate_intro_figures.py
+scripts/generate_paper_figures.py
+scripts/generate_report_uml_diagrams.py
+scripts/generate_test_confusion_matrices.py
+scripts/generate_word_table.py
+scripts/regenerate_figures_*.py
+scripts/report_*.py
+
+# Distribution & Packaging
+dist/
+*.zip
 
 # OS and Temporary Files
 .DS_Store
@@ -109,3 +156,6 @@ ehthumbs.db
 Thumbs.db
 *.tmp
 *.temp
+~$*
+scratch/
+tables_dump.txt

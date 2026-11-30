@@ -164,7 +164,7 @@ def reconstruct_wsi_heatmaps(
     total_patches = len(df_res)
     tumor_patches = int((df_res["pred_prob"] >= 0.50).sum())
     tumor_fraction_pct = round((tumor_patches / total_patches) * 100, 2)
-    wsi_verdict = "MALIGNANT" if tumor_patches >= 3 else "BENIGN / NORMAL"
+    wsi_verdict = "MALIGNANT" if tumor_patches >= 2 else "BENIGN / NORMAL"
 
     # Identify dominant anomaly if malignant
     dominant_anomaly = "None (Benign)"
