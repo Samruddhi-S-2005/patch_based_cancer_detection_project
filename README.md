@@ -183,7 +183,7 @@ The project utilizes four established histopathology benchmarks:
    - *Usage:* Calibrated biological proxy for *Tumor Necrosis & Cellular Debris*.
 
 ### Expected Directory Structure
-`
+```text
 patch_based_cancer_detection_project/
 ├── app.py                          # Main Streamlit clinical workstation application
 ├── requirements.txt                # Python package dependencies
@@ -239,7 +239,9 @@ patch_based_cancer_detection_project/
     ├── test_pathovision_suite.py   # Master 38-stage regression test suite
     ├── live_acceptance_test_runner.py # End-to-end user acceptance test runner
     └── ...
-`> **Note on Large Datasets and Checkpoints:**
+```
+
+> **Note on Large Datasets and Checkpoints:**
 > Large whole-slide scans (`*.svs`, `*.tif`), gigabyte patch folders (`data/PATCHES/`, `data/ANOMALIES/`), and binary checkpoints (`*.pt`) are excluded from Git version control via `.gitignore` to comply with GitHub file size restrictions. A set of 10 lightweight, verified demo patches is included in `data/demo_test_patches/` for immediate out-of-the-box testing.
 
 ---
