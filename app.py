@@ -628,6 +628,7 @@ if nav == "🔬 Patch Analysis":
     )
 
     test_dir = PROJECT_ROOT / "data" / "PATCHES" / "TEST"
+    demo_dir = PROJECT_ROOT / "data" / "demo_test_patches"
     anom_dir = PROJECT_ROOT / "result" / "objective_2" / "anomaly_data"
 
     preset_candidates = {
@@ -643,6 +644,15 @@ if nav == "🔬 Patch Analysis":
         "🔬 Case 9: BreakHis Malignant Ductal Carcinoma 100X (SOB_M_DC-14-10926-100-001)": PROJECT_ROOT / "data" / "External_test" / "BreaKHis_v1" / "histology_slides" / "breast" / "malignant" / "SOB" / "ductal_carcinoma" / "SOB_M_DC_14-10926" / "100X" / "SOB_M_DC-14-10926-100-001.png",
         "🔬 Case 10: BreakHis Benign Adenosis 100X (SOB_B_A-14-22549AB-100-001)": PROJECT_ROOT / "data" / "External_test" / "BreaKHis_v1" / "histology_slides" / "breast" / "benign" / "SOB" / "adenosis" / "SOB_B_A_14-22549AB" / "100X" / "SOB_B_A-14-22549AB-100-001.png",
     }
+    preset_candidates = {
+        label: path for label, path in preset_candidates.items()
+        if label == "Select a verified test case..." or (path is not None and path.exists())
+    }
+    # Fallback to lightweight tracked demo_test_patches/ on fresh GitHub clones
+    if len(preset_candidates) == 1 and demo_dir.exists():
+        for p in sorted(demo_dir.glob("Demo_Tumor_Patch_*.png")) + sorted(demo_dir.glob("Demo_Normal_Patch_*.png")):
+            tag = "🔴 Tumor Demo" if "Tumor" in p.name else "🟢 Normal Demo"
+            preset_candidates[f"{tag}: {p.stem}"] = p
 
     # --------------------------------------------------------------------------
     # 1. SELECT IMAGE

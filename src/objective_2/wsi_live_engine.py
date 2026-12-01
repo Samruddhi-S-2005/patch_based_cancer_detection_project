@@ -989,14 +989,22 @@ def create_sample_stitched_wsi_scans(output_dir: Path) -> Dict[str, Path]:
         return {"tumor_wsi": tumor_out, "normal_wsi": normal_out}
 
     test_dir = PROJECT_ROOT / "data" / "PATCHES" / "TEST"
+    demo_dir = PROJECT_ROOT / "data" / "demo_test_patches"
     norm_patches = sorted((test_dir / "normal").glob("normal_004_*.png"))
     tum_pos_patches = sorted((test_dir / "tumor").glob("tumor_058_*label1.png"))
     tum_neg_patches = sorted((test_dir / "tumor").glob("tumor_058_*label0.png"))
 
     if not tum_pos_patches:
         tum_pos_patches = sorted((test_dir / "tumor").glob("*label1.png"))
+    if not norm_patches and demo_dir.exists():
+        norm_patches = sorted(demo_dir.glob("Demo_Normal_Patch_*.png"))
+    if not tum_pos_patches and demo_dir.exists():
+        tum_pos_patches = sorted(demo_dir.glob("Demo_Tumor_Patch_*.png"))
     if not tum_neg_patches:
         tum_neg_patches = norm_patches
+
+    if not tum_pos_patches and not tum_neg_patches:
+        return {}
 
     n_cols, n_rows = 8, 6
     ps = 224
@@ -1012,12 +1020,14 @@ def create_sample_stitched_wsi_scans(output_dir: Path) -> Dict[str, Path]:
             if (r in (0, n_rows - 1) and c in (0, n_cols - 1)):
                 continue
             # Metastatic tumor core in rows 1..4, cols 3..6
-            if 1 <= r <= 4 and 3 <= c <= 6 and pos_idx < len(tum_pos_patches):
+            if 1 <= r <= 4 and 3 <= c <= 6 and tum_pos_patches:
                 img_p = np.array(Image.open(tum_pos_patches[pos_idx % len(tum_pos_patches)]).convert("RGB"))
                 pos_idx += 1
-            else:
+            elif tum_neg_patches:
                 img_p = np.array(Image.open(tum_neg_patches[neg_idx % len(tum_neg_patches)]).convert("RGB"))
                 neg_idx += 1
+            else:
+                continue
             canvas_tum[y0:y1, x0:x1] = img_p
 
     Image.fromarray(canvas_tum).save(tumor_out, format="TIFF")
