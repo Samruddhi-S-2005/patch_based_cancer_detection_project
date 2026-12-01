@@ -327,8 +327,12 @@ The project relies on calibrated PyTorch weights organized by architecture:
 | `result/objective_2/checkpoints/vgg/best_model.pt` | VGG-16 | 1478.3 MB | Classical high-capacity CNN benchmark |
 | `result/objective_2/anomaly_model/checkpoints/anomaly_linear_heads_clean.pt` | Multi-Head Linear Probes | 15.6 MB | 3 active anomaly heads (Ductal, Density, Necrosis) |
 
-> **Reproducible Checkpoint Generation:**
-> If downloading pre-trained weights from external project storage, place each `.pt` file in the directory specified above. Alternatively, train weights directly using the scripts in `src/objective_2/`.
+> **Downloading Pre-trained Checkpoints (Recommended):**
+> Download the pre-trained weights from the [**v1.0.0 GitHub Release**](https://github.com/Samruddhi-S-2005/patch_based_cancer_detection_project/releases/tag/v1.0.0) and extract them directly into the repository root:
+> - `pathovision_core_checkpoints_v1.0.0.zip` (~51 MB): EfficientNet-B0 + calibrated anomaly linear probes (sufficient to run `streamlit run app.py`).
+> - `pathovision_benchmark_checkpoints_v1.0.0.zip` (~944 MB): DenseNet-121, ResNet-50, and VGG-16 benchmark weights.
+>
+> Alternatively, train weights directly using the scripts in `src/objective_2/`.
 
 ---
 
@@ -412,8 +416,8 @@ The application will start and serve on `http://localhost:8501`.
 
 1. In the sidebar, select **"🗺️ Whole-Slide Analysis"**.
 2. Choose a slide source:
-   - **"Select Available Benchmark Slide"**: Choose a pre-loaded sample slide (e.g., `sample_wsi_tumor_058_biopsy.tif`).
-   - **"Upload Gigapixel Slide Scan"**: Upload a `.tif` or `.svs` scan.
+   - **"Select Available Benchmark Slide"**: Choose a pre-loaded sample slide (if `data/sample_wsi/` is populated locally).
+   - **"Upload Gigapixel Slide Scan"**: Upload any `.tif`, `.tiff`, or `.svs` scan. *(Note: Large WSI files are excluded from GitHub; upload your own slide or use `data/demo_test_patches/` for immediate single-patch testing.)*
 3. Configure analysis parameters in the control panel:
    - *Target Tile Resolution:* $224 \times 224$ px.
    - *Tissue Saturation Threshold:* Minimum tissue saturation (default: 0.20).
@@ -461,6 +465,8 @@ The application will start and serve on `http://localhost:8501`.
 ## 16. Automated Test and Verification Commands
 
 The repository contains an exhaustive automated test suite validating UI logic, model forward passes, Grad-CAM gradients, anomaly heads, and report export schemas.
+
+> **Note for Fresh Clones:** Make sure you have extracted the pre-trained `.pt` checkpoints from the `v1.0.0` Release before running the suite. (`test_project_audit_and_traceability.py` also checks local `project_audit/` archives that are gitignored.)
 
 ### 1. Run Complete Test Discovery (All 74 Tests)
 ```bash
