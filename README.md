@@ -1,3 +1,4 @@
+
 # PathoVision AI: Patch-Based Unimodal Cancer Anomaly Detection in Tissue Images Using Deep Learning Models
 
 [![Python 3.10 | 3.11](https://img.shields.io/badge/Python-3.10%20%7C%203.11-blue.svg)](https://www.python.org/)
@@ -20,7 +21,9 @@
 - **Prof. Rachana G Sunkad**, M.Tech., Assistant Professor, Dept. of CS&E, BIET Davanagere  
 
 ---
-
+## 🎥 Demo Video (6 min)
+- [Watch the full PathoVision AI walkthrough on Google Drive](https://drive.google.com/file/d/1h2rMpGFaKvCcN2GH7ixPVWj9NtOHyQjh/view?usp=sharing)
+  
 ## Table of Contents
 1. [Project Overview](#1-project-overview)
 2. [Problem Statement and Objectives](#2-problem-statement-and-objectives)
