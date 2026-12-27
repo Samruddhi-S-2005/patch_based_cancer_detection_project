@@ -78,7 +78,8 @@ def build_predictions_dataframe(
             "true_class": "tumor" if int(meta["label"]) == 1 else "normal",
             "logit": float(logits_flat[i]),
             "tumor_prob": float(probs[i]),
-            "anomaly_score": float(probs[i]),  # A = P(tumor)
+            "malignancy_proxy_score": float(probs[i]),  # Explicit alias: same as P(tumor)
+            "anomaly_score": float(probs[i]),  # Kept for backward compatibility; equals P(tumor), not an independent anomaly head
             "confidence_score": float(probs[i] if predicted_labels[i] == 1 else (1.0 - probs[i])),
             "confidence_pct": round(float(probs[i] if predicted_labels[i] == 1 else (1.0 - probs[i])) * 100.0, 2),
             "confidence_tier": "Very High" if max(probs[i], 1.0 - probs[i]) >= 0.90 else ("High" if max(probs[i], 1.0 - probs[i]) >= 0.75 else ("Moderate" if max(probs[i], 1.0 - probs[i]) >= 0.60 else "Borderline")),

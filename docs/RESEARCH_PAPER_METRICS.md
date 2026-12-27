@@ -44,8 +44,8 @@ All input patches were standardized to $224 \times 224 \times 3$ RGB tensors at 
 
 | Dataset / Biological Anomaly Head | Training Split (Malignant / Positive) | Training Split (Normal / Negative) | Validation Split (Malignant / Normal) | Held-Out Test Split (Malignant / Normal) | Total Extracted & Audited Patches | Model Role & Checkpoint Target |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **CAMELYON16 (Primary Malignancy)** | **8,366** (Cleaned) | **6,353** (Cleaned) | **1,873** / **1,476** (Total: 3,349) | **318** / **2,563** (Total: 2,881) | **20,949 patches** (14,719 Train + 3,349 Val + 2,881 Test) | **Active Primary Backbone Screening** (`best_model.pt`) |
-| *CAMELYON16 Training Audit (Raw)* | *8,369 extracted* | *6,434 extracted* | — | — | *14,803 extracted (84 rejected by QC)* | *Archived in Preprocessing Audit CSV* |
+| **CAMELYON16 (Primary Malignancy)** | **1,590** (`label=1` Tumor patches) | **13,129** (`label=0` Normal patches) | **1,873** / **1,476** (Total: 3,349) | **318** / **2,563** (Total: 2,881) | **20,949 patches** (14,719 Train + 3,349 Val + 2,881 Test) | **Active Primary Backbone Screening** (`best_model.pt`) |
+| *CAMELYON16 Training WSI-Source Breakdown* | *8,366 from tumor WSIs (includes both `label=1` and `label=0`)* | *6,353 from normal WSIs (all `label=0`)* | — | — | *14,803 extracted (84 rejected by QC)* | *Archived in `final_dataset_manifest.csv`* |
 | **BACH Proxy (Ductal Distortion)** | 3,500 (InSitu) | 7,000 (Benign/Normal) | 750 / 1,500 | 750 / 1,500 | **15,000 patches** (10,500 Train, 2,250 Val, 2,250 Test) | **Active Linear Head** ($\tau_{\text{ductal}} = 0.4038$) |
 | **NuCLS Proxy (Cell Density Clusters)** | 909 (High Density) | 1,563 (Normal / Stroma) | 215 / 257 | 243 / 456 | **3,643 patches** (2,472 Train, 472 Val, 699 Test) | **Active Linear Head** ($\tau_{\text{density}} = 0.5315$) |
 | **BCSS Proxy (Tumor Necrosis)** | 4,045 (Necrosis) | 5,232 (Non-Necrosis) | 1,252 / 1,100 | 1,133 / 1,200 | **13,962 patches** (9,277 Train, 2,352 Val, 2,333 Test) | **Active Linear Head** ($\tau_{\text{necrosis}} = 0.2715$) |

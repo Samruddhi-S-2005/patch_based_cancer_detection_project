@@ -37,11 +37,14 @@ from scipy.ndimage import label as ndi_label
 # Disable DecompressionBombError for large gigapixel WSI .tif files
 Image.MAX_IMAGE_PIXELS = None
 
+from src.objective_2.calibration import apply_temperature_scaling, load_temperatures
 from src.objective_2.layered_pipeline import LayeredDiagnosticPipeline
+from src.qc_config import MIN_TISSUE_RATIO
 
 __all__ = [
     "ANOMALY_META",
     "blend_wsi_heatmap",
+    "compute_multimodel_consensus",
     "compute_multimodel_wsi_heatmaps",
     "create_sample_stitched_wsi_scans",
     "export_qupath_geojson",
@@ -100,34 +103,41 @@ def load_wsi_image_from_upload(file_bytes: bytes, filename: str, max_canvas_dim:
     suffix = Path(filename).suffix.lower()
     orig_dims = (0, 0)
 
-    # Try standard PIL first (handles PNG, JPG, standard TIFF)
-    try:
-        pil_img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
-        orig_w, orig_h = pil_img.size
-        orig_dims = (orig_w, orig_h)
+    # Note: Try OpenSlide pyramidal thumbnail first for large/pyramidal WSI formats
+    # to avoid silently decoding a gigapixel image into RAM via PIL.
+    is_pyramidal_ext = suffix in (".svs", ".ndpi", ".mrxs", ".scn", ".bif")
+    if is_pyramidal_ext or len(file_bytes) > 50 * 1024 * 1024:
+        pass  # Fall through to OpenSlide/tifffile block below
+    else:
+        # Try standard PIL first (handles PNG, JPG, standard TIFF)
+        try:
+            pil_img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
+            orig_w, orig_h = pil_img.size
+            orig_dims = (orig_w, orig_h)
 
-        # If image is extremely large (e.g. > max_canvas_dim), downsample cleanly to max_canvas_dim
-        if max(orig_w, orig_h) > max_canvas_dim:
-            scale = max_canvas_dim / float(max(orig_w, orig_h))
-            new_w = max(224, (int(orig_w * scale) // 224) * 224)
-            new_h = max(224, (int(orig_h * scale) // 224) * 224)
-            pil_img = pil_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        elif min(orig_w, orig_h) < 672:
-            # If user uploaded a small thumbnail or single region, scale to a clean 6x6 or 8x6 grid (at least 1344px)
-            scale = 1344.0 / float(min(orig_w, orig_h))
-            new_w = max(896, min(2240, (int(orig_w * scale) // 224) * 224))
-            new_h = max(896, min(2240, (int(orig_h * scale) // 224) * 224))
-            pil_img = pil_img.resize((new_w, new_h), Image.Resampling.BICUBIC)
-        else:
-            # Snap dimensions to clean multiples of 224
-            new_w = max(224, (orig_w // 224) * 224)
-            new_h = max(224, (orig_h // 224) * 224)
-            if (new_w, new_h) != (orig_w, orig_h):
+            # If image is extremely large (e.g. > max_canvas_dim), downsample cleanly to max_canvas_dim
+            if max(orig_w, orig_h) > max_canvas_dim:
+                scale = max_canvas_dim / float(max(orig_w, orig_h))
+                new_w = max(224, (int(orig_w * scale) // 224) * 224)
+                new_h = max(224, (int(orig_h * scale) // 224) * 224)
+                print(f"[WSI WARN] Image ({orig_w}x{orig_h}) downsampled to ({new_w}x{new_h}) for canvas preview. Use pyramidal OpenSlide processing for full Level 0 fidelity.")
                 pil_img = pil_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            elif min(orig_w, orig_h) < 672:
+                # If user uploaded a small thumbnail or single region, scale to a clean 6x6 or 8x6 grid (at least 1344px)
+                scale = 1344.0 / float(min(orig_w, orig_h))
+                new_w = max(896, min(2240, (int(orig_w * scale) // 224) * 224))
+                new_h = max(896, min(2240, (int(orig_h * scale) // 224) * 224))
+                pil_img = pil_img.resize((new_w, new_h), Image.Resampling.BICUBIC)
+            else:
+                # Snap dimensions to clean multiples of 224
+                new_w = max(224, (orig_w // 224) * 224)
+                new_h = max(224, (orig_h // 224) * 224)
+                if (new_w, new_h) != (orig_w, orig_h):
+                    pil_img = pil_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-        return np.array(pil_img), orig_dims
-    except Exception:
-        pass
+            return np.array(pil_img), orig_dims
+        except Exception:
+            pass
 
     # Fallback for pyramidal .svs / .ndpi / bigtiff via OpenSlide or tifffile
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -172,28 +182,29 @@ def load_wsi_image_from_upload(file_bytes: bytes, filename: str, max_canvas_dim:
 
 def evaluate_wsi_slide_verdict(df_tissue: pd.DataFrame, n_mal: int, n_tissue: int, burden_pct: float) -> dict:
     """
-    Clinically validated, Multi-Scale Adaptive Whole-Slide Metastasis Classification & Staging.
-    Conforms to AJCC Cancer Staging Manual (8th Edition) & CAMELYON16 protocol.
-    Filters out background patch-level classifier noise across 44, 130, 250, 500, or 1000+ tiles.
+    Research Heuristic Multi-Scale Spatial Cluster Summary.
+    NOTE: NOT clinically validated AJCC staging. Cluster sizes and estimated spans
+    assume standard 20x magnification (0.112 mm/tile) unless actual OpenSlide MPP
+    metadata is supplied. Intended for research triage only, not diagnostic sign-out.
     """
     if n_tissue == 0 or n_mal == 0:
         return {
             "is_slide_malignant": False,
             "slide_verdict": "BENIGN / NORMAL",
-            "staging_category": "Negative / Benign (pN0)",
-            "staging_code": "pN0",
+            "staging_category": "No Significant Cluster (Heuristic Research Estimate — Not AJCC)",
+            "staging_code": "CLUSTER-0",
             "max_cluster_tiles": 0,
             "max_cluster_span_mm": 0.0,
             "n_clusters": 0,
             "peak_probability": 0.0,
-            "diagnostic_boundary": "AJCC Protocol: Cohesive cluster ≥ 4 tiles (~0.22 mm) or Burden ≥ 5.0%",
-            "slide_risk_tier": "Low Clinical Risk",
+            "diagnostic_boundary": "Research Heuristic: Cohesive cluster >= 4 tiles or Burden >= 5.0% (Not AJCC staging)",
+            "slide_risk_tier": "Low Model Score Band",
             "slide_risk_band": "[0% – 30%]",
             "slide_risk_score_pct": 2.0,
             "slide_risk_badge_bg": "#dcfce7",
             "slide_risk_badge_fg": "#16a34a",
             "slide_risk_badge_border": "#bbf7d0",
-            "slide_clinical_action": "Preserved lymphoid parenchyma; routine sign-out protocol.",
+            "slide_clinical_action": "No malignant cluster flagged by model; manual pathologist review still required for sign-out.",
         }
 
     probs = df_tissue["pred_prob"].to_numpy()
@@ -219,72 +230,67 @@ def evaluate_wsi_slide_verdict(df_tissue: pd.DataFrame, n_mal: int, n_tissue: in
     # Physical span estimate (each 224px tile at standard 20x is 112 um = 0.112 mm)
     span_mm = round(np.sqrt(max(1, max_cluster)) * 0.112, 2) if max_cluster > 0 else 0.0
 
-    # Multi-Scale Adaptive Decision Logic:
-    # 1. Macro-metastasis (pN1a):
-    #    Definitive mass (contiguous cluster >= 8 tiles, span >= 1.0 mm, or burden >= 15% with >= 5 tiles)
+    # Multi-Scale Heuristic Cluster Rules (Research Only — NOT AJCC Staging):
+    # 1. Large Spatial Cluster:
+    #    Contiguous cluster >= 8 tiles, estimated span >= 1.0 mm, or burden >= 15% with >= 5 tiles
     if max_cluster >= 8 or span_mm >= 1.0 or (burden_pct >= 15.0 and n_mal >= 5):
-        staging_category = "Macro-metastasis (pN1a, > 2.0 mm)"
-        staging_code = "pN1a"
+        staging_category = "Large Spatial Cluster Estimate (Heuristic — Not AJCC)"
+        staging_code = "CLUSTER-L"
         is_slide_malignant = True
         slide_verdict = "MALIGNANT METASTASIS"
-        slide_risk_tier = "High Clinical Risk"
+        slide_risk_tier = "High Model Score Band"
         slide_risk_band = "[70% – 100%]"
         slide_risk_badge_bg = "#fee2e2"
         slide_risk_badge_fg = "#dc2626"
         slide_risk_badge_border = "#fecaca"
-        slide_clinical_action = "Priority sign-out; recommend pan-cytokeratin (AE1/AE3) IHC to delineate metastatic borders."
+        slide_clinical_action = "Priority manual pathologist review recommended; confirm findings histologically (e.g., IHC if clinically indicated)."
 
-    # 2. Micro-metastasis (pN1mi):
-    #    Confirmed cohesive lesion (cluster >= 4 with peak p >= 0.85, or cluster >= 5 with p >= 0.70,
-    #    or burden >= 5.0% with cluster >= 3, or compact biopsy with n_mal >= 4 and burden >= 8.0%)
+    # 2. Moderate Spatial Cluster:
+    #    Cluster >= 4 with peak p >= 0.85, or cluster >= 5 with p >= 0.70,
+    #    or burden >= 5.0% with cluster >= 3, or compact biopsy with n_mal >= 4 and burden >= 8.0%
     elif (max_cluster >= 4 and max_p >= 0.85) or (max_cluster >= 5 and max_p >= 0.70) or (burden_pct >= 5.0 and max_cluster >= 3) or (n_tissue <= 60 and n_mal >= 4 and burden_pct >= 8.0 and max_p >= 0.80):
-        staging_category = "Micro-metastasis (pN1mi, 0.2–2.0 mm)"
-        staging_code = "pN1mi"
+        staging_category = "Moderate Spatial Cluster Estimate (Heuristic — Not AJCC)"
+        staging_code = "CLUSTER-M"
         is_slide_malignant = True
         slide_verdict = "MALIGNANT METASTASIS"
-        slide_risk_tier = "High Clinical Risk"
+        slide_risk_tier = "High Model Score Band"
         slide_risk_band = "[70% – 100%]"
         slide_risk_badge_bg = "#fee2e2"
         slide_risk_badge_fg = "#dc2626"
         slide_risk_badge_border = "#fecaca"
-        slide_clinical_action = "Metastatic carcinoma identified; recommend pan-cytokeratin (AE1/AE3) IHC to confirm lesion boundaries."
+        slide_clinical_action = "Flagged spatial cluster; manual pathologist review required to confirm before any clinical action."
 
-    # 3. Suspicious Focus (ITC / Equivocal):
-    #    Requires a cohesive microscopic focus of at least 2 adjacent tiles (max_cluster >= 2, span >= 0.16 mm)
-    #    with high peak confidence, or cluster >= 3.
-    #    Scattered single tiles (max_cluster <= 1) are non-clustered background classifier noise floor,
-    #    especially common on external tissue margins, NOT a neoplastic ITC lesion.
+    # 3. Small / Equivocal Focus:
+    #    Requires a cohesive focus of at least 2 adjacent tiles with high peak confidence, or cluster >= 3.
     elif (max_cluster >= 3 and max_p >= 0.85) or (max_cluster >= 2 and burden_pct >= 3.5 and max_p >= 0.80) or (max_cluster >= 2 and max_p >= 0.90):
-        staging_category = "Isolated Tumor Cells / ITC (pN0(i+), ≤ 0.2 mm)"
-        staging_code = "pN0(i+)"
+        staging_category = "Small Focal Cluster Estimate (Equivocal — Not AJCC)"
+        staging_code = "CLUSTER-S"
         is_slide_malignant = False
-        slide_verdict = "SUSPICIOUS FOCUS (Isolated Tumor Cells)"
-        slide_risk_tier = "Intermediate Clinical Risk (Equivocal / ITC)"
+        slide_verdict = "SUSPICIOUS FOCUS (Small Cluster)"
+        slide_risk_tier = "Intermediate Model Score Band (Equivocal)"
         slide_risk_band = "[30% – 70%]"
         slide_risk_badge_bg = "#fef3c7"
         slide_risk_badge_fg = "#d97706"
         slide_risk_badge_border = "#fde68a"
-        slide_clinical_action = "Secondary pathologist review recommended; rule out artifact or isolated tumor cells (ITC) with reflex AE1/AE3 IHC."
+        slide_clinical_action = "Secondary pathologist review recommended to distinguish artifact from focal lesion."
 
     # 4. Normal Baseline (Noise floor suppression):
-    #    Background single/double-tile classifier noise floor (burden < 3.0% or max_cluster <= 2 without extreme focal concentration).
-    #    Correctly classifies 44-tile, 130-file, 250-tile, 500-tile, or 1000+ tile normal slides as Benign/Normal.
     else:
-        staging_category = "Negative / Benign (pN0)"
-        staging_code = "pN0"
+        staging_category = "No Significant Cluster (Heuristic Research Estimate — Not AJCC)"
+        staging_code = "CLUSTER-0"
         is_slide_malignant = False
         slide_verdict = "BENIGN / NORMAL"
-        slide_risk_tier = "Low Clinical Risk"
+        slide_risk_tier = "Low Model Score Band"
         slide_risk_band = "[0% – 30%]"
         slide_risk_badge_bg = "#dcfce7"
         slide_risk_badge_fg = "#16a34a"
         slide_risk_badge_border = "#bbf7d0"
-        slide_clinical_action = "Preserved lymphoid parenchyma; routine sign-out protocol."
+        slide_clinical_action = "No significant cluster flagged by model; manual pathologist review still required for sign-out."
 
-    # Quantitative Continuous Slide Risk Score Calculation:
+    # Quantitative Continuous Slide Risk Score Calculation (Heuristic Index):
     if is_slide_malignant:
         slide_risk_score_pct = round(float(np.clip(70.0 + 20.0 * min(1.0, burden_pct / 20.0) + 10.0 * max_p, 72.0, 99.5)), 1)
-    elif "Isolated Tumor Cells" in slide_verdict or "SUSPICIOUS" in slide_verdict:
+    elif "SUSPICIOUS" in slide_verdict:
         slide_risk_score_pct = round(float(np.clip(30.0 + 25.0 * (burden_pct / 3.5) + 15.0 * max_p, 32.0, 68.0)), 1)
     else:
         slide_risk_score_pct = round(float(np.clip(min(28.0, 5.0 * burden_pct + 10.0 * max_p), 2.0, 26.0)), 1)
@@ -298,7 +304,7 @@ def evaluate_wsi_slide_verdict(df_tissue: pd.DataFrame, n_mal: int, n_tissue: in
         "max_cluster_span_mm": span_mm,
         "n_clusters": num_features,
         "peak_probability": max_p,
-        "diagnostic_boundary": "AJCC Protocol: Cohesive cluster ≥ 4 tiles (~0.22 mm) or Burden ≥ 5.0%",
+        "diagnostic_boundary": "Research Heuristic: Cohesive cluster >= 4 tiles or Burden >= 5.0% (Not AJCC staging)",
         "slide_risk_tier": slide_risk_tier,
         "slide_risk_band": slide_risk_band,
         "slide_risk_score_pct": slide_risk_score_pct,
@@ -345,8 +351,9 @@ def process_wsi_canvas(
             tile_id = f"R{r:02d}_C{c:02d}"
 
             l1 = pipeline.assess_layer_1_quality(crop)
-            # Consider tile as tissue if tissue_fraction >= 15%
-            is_tissue = l1["tissue_fraction"] >= 15.0
+            # Unified QC tissue threshold from src/qc_config.py
+            is_tissue = l1["tissue_fraction"] >= (MIN_TISSUE_RATIO * 100.0)
+            is_reliable = bool(is_tissue and l1["status"] == "PASS")
 
             tile_info = {
                 "tile_id": tile_id,
@@ -357,6 +364,7 @@ def process_wsi_canvas(
                 "wsi_x": int(x0 * scale_x),
                 "wsi_y": int(y0 * scale_y),
                 "is_tissue": is_tissue,
+                "is_reliable": is_reliable,
                 "qc_status": l1["status"] if is_tissue else "BACKGROUND_GLASS",
                 "blur_score": l1["blur_score"],
                 "tissue_fraction": l1["tissue_fraction"],
@@ -393,8 +401,10 @@ def process_wsi_canvas(
             batch_tensor = torch.stack(valid_tensors[b_start:b_end]).to(pipeline.device)
 
             with torch.no_grad():
-                cls_logits = pipeline.classifier(batch_tensor).view(-1)
-                cls_probs = torch.sigmoid(cls_logits).cpu().numpy()
+                cls_logits = pipeline.classifier(batch_tensor).view(-1).cpu().numpy()
+                active_temps = getattr(pipeline, "_temperatures", None) or load_temperatures()
+                cls_temp = float(active_temps.get(getattr(pipeline, "backbone_name", "EfficientNet-B0"), 1.0))
+                cls_probs = apply_temperature_scaling(cls_logits, temperature=cls_temp)
 
                 anom_logits = pipeline.anomaly_model.forward_all_heads(batch_tensor)
                 p_ductal = torch.sigmoid(anom_logits["ductal"].view(-1)).cpu().numpy()
@@ -417,31 +427,30 @@ def process_wsi_canvas(
                 n_val = float(p_necrosis[i_local])
                 a_val = float(p_atypia[i_local]) if (has_atypia and p_atypia is not None) else None
 
-                # Active anomaly scores strictly exclude quarantined atypia
-                anom_scores = {
-                    "ductal_distortion": d_val,
-                    "density_clusters": c_val,
-                    "tumor_necrosis": n_val,
-                }
-                if has_atypia and a_val is not None:
-                    anom_scores["pleomorphism_atypia"] = a_val
+                # Threshold-normalized margin ranking — only consider active heads above tau
+                above_tau_margins = {}
+                if d_val >= t_ductal:
+                    above_tau_margins["ductal_distortion"] = (d_val - t_ductal) / max(1e-6, 1.0 - t_ductal)
+                if c_val >= t_density:
+                    above_tau_margins["density_clusters"] = (c_val - t_density) / max(1e-6, 1.0 - t_density)
+                if n_val >= t_necrosis:
+                    above_tau_margins["tumor_necrosis"] = (n_val - t_necrosis) / max(1e-6, 1.0 - t_necrosis)
+                if has_atypia and a_val is not None and a_val >= t_atypia:
+                    above_tau_margins["pleomorphism_atypia"] = (a_val - t_atypia) / max(1e-6, 1.0 - t_atypia)
 
-                # Permitted anomaly count strictly uses active heads (excludes quarantined atypia)
-                active_cnt = sum([
-                    d_val >= t_ductal,
-                    c_val >= t_density,
-                    n_val >= t_necrosis,
-                ])
-                if has_atypia and a_val is not None:
-                    active_cnt += int(a_val >= t_atypia)
+                active_cnt = len(above_tau_margins)
 
                 if is_mal:
-                    top_k = max(anom_scores, key=anom_scores.get)
-                    dom_label = ANOMALY_META[top_k]["short"]
+                    if above_tau_margins:
+                        top_k = max(above_tau_margins, key=above_tau_margins.get)
+                        dom_label = ANOMALY_META[top_k]["short"]
+                    else:
+                        top_k = "none"
+                        dom_label = "None Above Threshold"
                     risk = "High Suspicion (Multi-Phenotype)" if (active_cnt >= 2 or n_val >= 0.60) else "High Suspicion (Focal Malignancy)"
                 else:
-                    if active_cnt > 0:
-                        top_k = max(anom_scores, key=anom_scores.get)
+                    if above_tau_margins:
+                        top_k = max(above_tau_margins, key=above_tau_margins.get)
                         dom_label = f"Isolated {ANOMALY_META[top_k]['short']}"
                         risk = "Intermediate / Equivocal"
                     else:
@@ -515,8 +524,13 @@ def process_wsi_canvas(
     # Summary statistics
     df_tissue = df_tiles[df_tiles["is_tissue"] == True]
     n_tissue = len(df_tissue)
+    n_blurry = int((df_tissue["qc_status"] == "BLURRY").sum()) if n_tissue > 0 else 0
+    df_reliable = df_tissue[df_tissue["qc_status"] != "BLURRY"] if n_tissue > 0 else df_tissue
+    n_reliable = len(df_reliable)
     n_mal = int((df_tissue["pred_label"] == 1).sum()) if n_tissue > 0 else 0
+    n_mal_reliable = int((df_reliable["pred_label"] == 1).sum()) if n_reliable > 0 else 0
     burden_pct = round((n_mal / n_tissue) * 100.0, 2) if n_tissue > 0 else 0.0
+    reliable_burden_pct = round((n_mal_reliable / n_reliable) * 100.0, 2) if n_reliable > 0 else 0.0
     staging_res = evaluate_wsi_slide_verdict(df_tissue, n_mal, n_tissue, burden_pct)
     is_slide_malignant = staging_res["is_slide_malignant"]
     slide_verdict = staging_res["slide_verdict"]
@@ -615,9 +629,13 @@ def process_wsi_canvas(
             "grid_dimensions": f"{n_cols} × {n_rows} tiles ({len(df_tiles)} total)",
             "total_tiles": len(df_tiles),
             "tissue_tiles": n_tissue,
+            "blurry_tiles": n_blurry,
+            "reliable_tissue_tiles": n_tissue - n_blurry,
             "malignant_tiles": n_mal,
             "benign_tiles": n_tissue - n_mal,
             "tumor_burden_pct": burden_pct,
+            "qc_passed_tumor_burden_pct": reliable_burden_pct,
+            "qc_passed_malignant_tiles": n_mal_reliable,
             "burden_formula": f"{n_mal} malignant / {n_tissue} viable tissue tiles",
             "denominator_definition": "Viable tissue tiles (excluding non-tissue glass)",
             "metastasis_staging": staging_res["staging_category"],
@@ -644,7 +662,7 @@ def blend_wsi_heatmap(
     tissue_mask: np.ndarray,
     alpha: float = 0.50,
     colormap_name: str = "jet",
-    blend_mode: str = "hotspot",
+    blend_mode: str = "uniform",
 ) -> np.ndarray:
     """
     Blends the spatial malignancy probability heatmap onto the WSI RGB canvas.
@@ -882,8 +900,10 @@ def compute_multimodel_wsi_heatmaps(
                         c_end = min(len(stacked_tensors), c_start + chunk_sz)
                         sub_batch = stacked_tensors[c_start:c_end]
                         with torch.inference_mode():
-                            logits = model(sub_batch).view(-1)
-                            probs = torch.sigmoid(logits).cpu().numpy()
+                            logits = model(sub_batch).view(-1).cpu().numpy()
+                            active_temps = getattr(pipeline, "_temperatures", None) or load_temperatures()
+                            arch_temp = float(active_temps.get(arch, 1.0))
+                            probs = apply_temperature_scaling(logits, temperature=arch_temp)
                             probs_chunks.append(probs)
 
                     all_probs = np.concatenate(probs_chunks, axis=0)
@@ -910,11 +930,16 @@ def compute_multimodel_wsi_heatmaps(
                     grid_rows = max(n_rows, max_r + 1)
                     grid_cols = max(n_cols, max_c + 1)
                     prob_grid_arch = np.zeros((grid_rows, grid_cols), dtype=np.float32)
+                    tile_rc_lookup = {
+                        tid_k: (int(r_v), int(c_v))
+                        for tid_k, r_v, c_v in zip(df_tissue["tile_id"], df_tissue["row"], df_tissue["col"])
+                    }
                     for i_tile, tid in enumerate(valid_tile_ids):
-                        t_row = df_tissue[df_tissue["tile_id"] == tid].iloc[0]
-                        r, c = int(t_row["row"]), int(t_row["col"])
-                        if 0 <= r < grid_rows and 0 <= c < grid_cols:
-                            prob_grid_arch[r, c] = float(all_probs[i_tile])
+                        rc = tile_rc_lookup.get(tid)
+                        if rc is not None:
+                            r, c = rc
+                            if 0 <= r < grid_rows and 0 <= c < grid_cols:
+                                prob_grid_arch[r, c] = float(all_probs[i_tile])
 
                     prob_up_arch = cv2.resize(prob_grid_arch, (w, h), interpolation=cv2.INTER_CUBIC)
                     prob_up_arch = cv2.GaussianBlur(prob_up_arch, (0, 0), sigmaX=patch_size * 0.35)
@@ -972,6 +997,94 @@ def compute_multimodel_wsi_heatmaps(
             }
 
     return multimodel_maps
+
+
+def compute_multimodel_consensus(
+    multimodel_maps: Dict[str, Dict],
+    wsi_rgb: np.ndarray,
+    tissue_mask: np.ndarray,
+    alpha: float = 0.50,
+    colormap_name: str = "turbo",
+    blend_mode: str = "hotspot",
+    decision_threshold: float = 0.50,
+) -> Dict:
+    """
+    Aggregates available multi-model WSI probability maps into:
+      - consensus_prob_map: pixel-wise mean malignancy probability across models
+      - agreement_map: fraction of models predicting >= decision_threshold per pixel
+      - consensus_heatmap: blended overlay of the mean probability field
+      - disagreement_flag: True when models disagree on the slide-level verdict
+    """
+    available = [
+        (arch, info) for arch, info in multimodel_maps.items()
+        if isinstance(info, dict) and info.get("status") == "AVAILABLE" and "prob_upsampled" in info
+    ]
+    n_models = len(available)
+    h, w = wsi_rgb.shape[:2]
+
+    if n_models == 0:
+        return {
+            "status": "UNAVAILABLE",
+            "n_models": 0,
+            "consensus_prob_map": np.zeros((h, w), dtype=np.float32),
+            "agreement_map": np.zeros((h, w), dtype=np.float32),
+            "consensus_heatmap": wsi_rgb,
+            "verdict_counts": {},
+            "consensus_verdict": "UNAVAILABLE",
+            "disagreement_flag": False,
+            "disagreement_message": "No model maps available for consensus.",
+            "mean_std_prob": 0.0,
+        }
+
+    prob_stack = np.stack([
+        cv2.resize(info["prob_upsampled"].astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        if info["prob_upsampled"].shape[:2] != (h, w)
+        else info["prob_upsampled"].astype(np.float32)
+        for _, info in available
+    ], axis=0)
+
+    consensus_prob = np.mean(prob_stack, axis=0)
+    std_prob = np.std(prob_stack, axis=0)
+    agreement_map = np.mean((prob_stack >= decision_threshold).astype(np.float32), axis=0)
+
+    consensus_heatmap = blend_wsi_heatmap(
+        wsi_rgb, consensus_prob, tissue_mask,
+        alpha=alpha, colormap_name=colormap_name, blend_mode=blend_mode,
+    )
+
+    verdict_counts: Dict[str, int] = {}
+    for _, info in available:
+        v = str(info.get("slide_verdict", "UNKNOWN"))
+        verdict_counts[v] = verdict_counts.get(v, 0) + 1
+
+    top_verdict, top_count = max(verdict_counts.items(), key=lambda kv: kv[1])
+    tissue_pixels = tissue_mask > 0
+    mean_std = float(np.mean(std_prob[tissue_pixels])) if np.any(tissue_pixels) else float(np.mean(std_prob))
+    disagreement_flag = (len(verdict_counts) > 1) or (top_count < max(1, n_models - 1)) or (mean_std > 0.20)
+
+    if disagreement_flag:
+        msg = (
+            f"Models Disagree ({top_count}/{n_models} vote '{top_verdict}', "
+            f"mean cross-model std={mean_std:.2f}) — Manual Pathologist Review Required."
+        )
+    else:
+        msg = (
+            f"Strong Cross-Model Agreement ({top_count}/{n_models} vote '{top_verdict}', "
+            f"mean cross-model std={mean_std:.2f})."
+        )
+
+    return {
+        "status": "AVAILABLE",
+        "n_models": n_models,
+        "consensus_prob_map": consensus_prob,
+        "agreement_map": agreement_map,
+        "consensus_heatmap": consensus_heatmap,
+        "verdict_counts": verdict_counts,
+        "consensus_verdict": top_verdict,
+        "disagreement_flag": disagreement_flag,
+        "disagreement_message": msg,
+        "mean_std_prob": round(mean_std, 4),
+    }
 
 
 def create_sample_stitched_wsi_scans(output_dir: Path) -> Dict[str, Path]:

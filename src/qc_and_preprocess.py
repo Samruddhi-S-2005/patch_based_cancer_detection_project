@@ -17,18 +17,20 @@ MANIFEST_PATH = Path("data/PATCHES/PROCESSED/processed_patch_manifest.csv")
 
 
 # ============================================================
-# SETTINGS
+# SETTINGS (shared across training & inference)
 # ============================================================
-
-# Very low tissue content -> likely background/empty patch
-MIN_TISSUE_RATIO = 0.20
-
-# Very high white/background ratio
-MAX_WHITE_RATIO = 0.80
-
-# Blur threshold
-# Lower values indicate stronger blur.
-MIN_LAPLACIAN_VARIANCE = 20.0
+try:
+    from .qc_config import (
+        MAX_WHITE_RATIO,
+        MIN_LAPLACIAN_VARIANCE,
+        MIN_TISSUE_RATIO,
+    )
+except ImportError:
+    from qc_config import (
+        MAX_WHITE_RATIO,
+        MIN_LAPLACIAN_VARIANCE,
+        MIN_TISSUE_RATIO,
+    )
 
 
 # ============================================================

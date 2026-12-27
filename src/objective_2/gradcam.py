@@ -4,7 +4,7 @@ Objective 2 Explainability Module: Multi-Architecture Grad-CAM Engine.
 Supports:
 - EfficientNet-B0 (model.backbone.features[-1])
 - ResNet-50       (model.backbone.layer4[-1])
-- DenseNet-121    (model.backbone.features.norm5)
+- DenseNet-121    (model.backbone.features.denseblock4.denselayer16.conv2)
 - VGG-16          (model.backbone.features[28])
 
 Computes class activation heatmaps via backward hook gradients and overlays
@@ -94,11 +94,14 @@ class GradCAM:
         input_tensor: torch.Tensor,
         device: torch.device = torch.device("cpu"),
         target_class: int = 1,
+        probability_weighted: bool = False,
     ) -> Tuple[np.ndarray, float]:
         """
         Generates 2D normalized Grad-CAM heatmap [0, 1] and prediction probability.
         input_tensor: [1, 3, H, W] normalized tensor
         target_class: 1 for Malignant / Tumor evidence, 0 for Normal / Benign evidence.
+        probability_weighted: If True, scales the min-max normalized map by the target
+            class probability so low-probability (normal) patches do not light up red.
         Returns: (heatmap_2d, prob_score)
         """
         self.gradients.clear()
@@ -151,6 +154,11 @@ class GradCAM:
         else:
             cam = np.zeros_like(cam)
 
+        # Scale by target-class probability to prevent benign patches from appearing as red hotspots
+        if probability_weighted:
+            scale = prob if target_class == 1 else (1.0 - prob)
+            cam = np.clip(cam * scale, 0.0, 1.0)
+
         return cam, prob
 
     def remove_hooks(self) -> None:
@@ -163,20 +171,30 @@ def overlay_heatmap_on_image(
     heatmap: np.ndarray,
     alpha: float = 0.45,
     colormap_name: str = "jet",
+    intensity_weighted: bool = False,
+    min_display_threshold: float = 0.30,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Overlays a 2D float heatmap [0, 1] onto an RGB uint8 image [H, W, 3].
+    By default uses uniform alpha blending with 'jet' for vivid visual clarity;
+    set intensity_weighted=True to keep low-activation regions transparent.
     Returns (blended_rgb, colored_heatmap_rgb).
     """
-    # Generate colored heatmap using matplotlib colormaps (e.g., 'jet' or 'turbo')
     import matplotlib
     cmap = matplotlib.colormaps[colormap_name]
-    colored_heatmap = cmap(heatmap)[..., :3]  # drop alpha -> [H, W, 3] in [0, 1]
+    heatmap_clamped = np.clip(heatmap.astype(np.float32), 0.0, 1.0)
+    colored_heatmap = cmap(heatmap_clamped)[..., :3]  # drop alpha -> [H, W, 3] in [0, 1]
     colored_heatmap_uint8 = np.uint8(255 * colored_heatmap)
 
     if image_rgb.dtype != np.uint8:
         image_rgb = np.uint8(image_rgb)
 
-    # Blend original image with heatmap
-    blended = np.uint8(alpha * colored_heatmap_uint8 + (1.0 - alpha) * image_rgb)
+    if intensity_weighted:
+        denom = max(1e-6, 1.0 - min_display_threshold)
+        weight = np.clip((heatmap_clamped - min_display_threshold) / denom, 0.0, 1.0)[..., None]
+        eff_alpha = alpha * weight
+    else:
+        eff_alpha = alpha
+
+    blended = np.uint8(np.clip(eff_alpha * colored_heatmap_uint8 + (1.0 - eff_alpha) * image_rgb, 0, 255))
     return blended, colored_heatmap_uint8

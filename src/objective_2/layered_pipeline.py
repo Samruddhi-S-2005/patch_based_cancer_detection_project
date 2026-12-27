@@ -40,7 +40,9 @@ from PIL import Image
 from torchvision import transforms
 
 from src.objective_2.anomaly_model import EfficientNetB0MultiHeadAnomaly
+from src.objective_2.calibration import apply_temperature_scaling, load_temperatures
 from src.objective_2.gradcam import GradCAM, overlay_heatmap_on_image
+from src.qc_config import MIN_LAPLACIAN_VARIANCE, MIN_TISSUE_RATIO
 from src.objective_2.model import (
     EfficientNetB0TumorClassifier,
     ResNet50TumorClassifier,
@@ -373,6 +375,7 @@ class LayeredDiagnosticPipeline:
         self.model_name = model_name
         self.backbone_name = "EfficientNet-B0"
         self._cached_comparison_models: Dict[str, Tuple[nn.Module, GradCAM]] = {}
+        self._temperatures: Dict[str, float] = load_temperatures()
 
         # 1. Initialize Primary Classifier (Layer 2)
         self._load_classifier(self.model_name, self.classifier_ckpt)
@@ -473,17 +476,17 @@ class LayeredDiagnosticPipeline:
     def assess_layer_1_quality(self, image_np: np.ndarray) -> Dict[str, Union[float, bool, str]]:
         """
         Layer 1: Tissue Quality & Focus Verification.
-        Checks for blurriness (Laplacian variance) and tissue coverage.
+        Uses shared QC thresholds (src/qc_config.py) matching training curation.
         """
         gray = cv2.cvtColor(image_np, cv2.COLOR_RGB2GRAY)
         laplacian_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        is_sharp = laplacian_var >= 100.0  # Quality threshold
+        is_sharp = laplacian_var >= MIN_LAPLACIAN_VARIANCE
 
         # Tissue fraction (non-white background ratio)
         white_pixels = np.sum(gray > 220)
         total_pixels = image_np.shape[0] * image_np.shape[1]
         tissue_fraction = float(1.0 - (white_pixels / total_pixels))
-        has_adequate_tissue = tissue_fraction >= 0.20
+        has_adequate_tissue = tissue_fraction >= MIN_TISSUE_RATIO
 
         passed_layer_1 = is_sharp and has_adequate_tissue
         if not has_adequate_tissue:
@@ -504,12 +507,14 @@ class LayeredDiagnosticPipeline:
         """
         Layer 2: Primary Malignancy Screening.
         Task: CAMELYON16 Sentinel Lymph Node — Normal Lymph Node (0) vs Metastatic Carcinoma (1).
-        Returns (prob_tumor, classification_label, raw_logit).
+        Applies post-hoc validation temperature scaling (T=1.0 fallback if uncalibrated).
+        Returns (calibrated_prob_tumor, classification_label, raw_logit).
         """
         with torch.no_grad():
             logits = self.classifier(tensor_input)
             raw_logit = float(logits.view(-1)[0].item())
-            prob = float(torch.sigmoid(logits).item())
+        temp = float(self._temperatures.get(self.backbone_name, 1.0))
+        prob = float(apply_temperature_scaling(raw_logit, temperature=temp))
         label = "Malignant" if prob >= 0.50 else "Normal"
         return prob, label, raw_logit
 
@@ -585,7 +590,7 @@ class LayeredDiagnosticPipeline:
                 "comparison_operator": ">=",
                 "is_flagged": flag_ductal,
                 "active": flag_ductal,
-                "head_status": "Trained linear probe (Ductal/DCIS architecture proxy — BACH)",
+                "head_status": "Exploratory external-dataset proxy (frozen EfficientNet-B0 backbone; BACH — not validated on CAMELYON16 ground truth)",
                 "is_experimental": True,
                 "status_label": "Anomaly Flagged" if flag_ductal else "Anomaly Not Detected",
                 "status": "Ductal Disruption / In Situ Pattern" if flag_ductal else "Preserved Ductal Architecture",
@@ -607,7 +612,7 @@ class LayeredDiagnosticPipeline:
                 "comparison_operator": ">=",
                 "is_flagged": flag_density,
                 "active": flag_density,
-                "head_status": "Trained linear probe (High tumor nuclei density proxy — NuCLS)",
+                "head_status": "Exploratory external-dataset proxy (frozen EfficientNet-B0 backbone; NuCLS — not validated on CAMELYON16 ground truth)",
                 "is_experimental": True,
                 "status_label": "Anomaly Flagged" if flag_density else "Anomaly Not Detected",
                 "status": "Hyper-Dense Tumor Clusters (>=10 nuclei)" if flag_density else "Dispersed / Normal Cellularity",
@@ -629,7 +634,7 @@ class LayeredDiagnosticPipeline:
                 "comparison_operator": ">=",
                 "is_flagged": flag_necrosis,
                 "active": flag_necrosis,
-                "head_status": "Trained linear probe (Necrotic debris fraction proxy — BCSS)",
+                "head_status": "Exploratory external-dataset proxy (frozen EfficientNet-B0 backbone; BCSS — not validated on CAMELYON16 ground truth)",
                 "is_experimental": True,
                 "status_label": "Anomaly Flagged" if flag_necrosis else "Anomaly Not Detected",
                 "status": "Significant Tumor Necrosis / Debris" if flag_necrosis else "Minimal / No Necrosis",
@@ -662,7 +667,7 @@ class LayeredDiagnosticPipeline:
 
         # 2. Generate Grad-CAM Heatmap
         cam_map, _ = self.gradcam.generate_heatmap(tensor_input, device=self.device, target_class=target_class)
-        blended_cam, colored_cam = overlay_heatmap_on_image(image_np, cam_map, alpha=0.45)
+        blended_cam, colored_cam = overlay_heatmap_on_image(image_np, cam_map, alpha=0.45, colormap_name="jet", intensity_weighted=False)
 
         # 3. Research Diagnostic Narrative
         is_mal = p_tumor >= 0.50
@@ -780,6 +785,7 @@ class LayeredDiagnosticPipeline:
                 "input_identifier": input_id,
                 "backbone": self.backbone_name,
                 "checkpoint": Path(self.classifier_ckpt).name,
+                "calibration_temperature": round(float(self._temperatures.get(self.backbone_name, 1.0)), 6),
                 "classification_threshold": 0.5000,
                 "input_dimensions": "224x224 RGB",
                 "normalization": "ImageNet (mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])",
@@ -965,7 +971,7 @@ class LayeredDiagnosticPipeline:
 
                 # Grad-CAM for this specific architecture
                 cam_map, _ = cam_expl.generate_heatmap(tensor_input, device=self.device, target_class=target_class)
-                blended, colored = overlay_heatmap_on_image(image_np, cam_map, alpha=0.45)
+                blended, colored = overlay_heatmap_on_image(image_np, cam_map, alpha=0.45, colormap_name="jet", intensity_weighted=False)
 
                 arch_conf = compute_confidence_score(prob, threshold=0.5000)
                 results[arch] = {
@@ -1145,7 +1151,7 @@ def save_diagnostic_panel(report: Dict, output_path: Path, patch_title: str = "H
 
     # 2. Grad-CAM Activation Heatmap
     ax2 = fig.add_subplot(2, 3, 2)
-    im2 = ax2.imshow(cam_raw, cmap="jet")
+    im2 = ax2.imshow(cam_raw, cmap="turbo")
     ax2.set_title("[Layer 4] Grad-CAM Attention Map\n(Pathological Activation Foci)", fontsize=11, fontweight="bold")
     ax2.axis("off")
     plt.colorbar(im2, ax=ax2, fraction=0.046, pad=0.04)

@@ -44,14 +44,6 @@ def _safe_dedented_markdown(self, body, *args, **kwargs):
 MarkdownMixin.markdown = _safe_dedented_markdown
 import torch
 
-import importlib
-import src.objective_2.wsi_live_engine as _wsi_live_engine_mod
-importlib.reload(_wsi_live_engine_mod)
-
-import inspect
-import src.objective_2.layered_pipeline as _layered_pipeline_mod
-importlib.reload(_layered_pipeline_mod)
-
 from src.objective_2.layered_pipeline import (
     LayeredDiagnosticPipeline,
     compute_confidence_score,
@@ -61,6 +53,7 @@ from src.objective_2.layered_pipeline import (
 from src.objective_2.wsi_live_engine import (
     ANOMALY_META,
     blend_wsi_heatmap,
+    compute_multimodel_consensus,
     compute_multimodel_wsi_heatmaps,
     create_sample_stitched_wsi_scans,
     export_qupath_geojson,
@@ -533,9 +526,9 @@ with st.sidebar:
             """
             <div style="font-size:0.80rem; color:#475569; line-height:1.5;">
                 <b>Hierarchical 4-Layer Diagnostic Protocol:</b><br>
-                1. <b>Layer 1:</b> Tissue Quality & Focus Screening (Laplacian ≥ 100, Tissue ≥ 15%)<br>
+                1. <b>Layer 1:</b> Tissue Quality & Focus Screening (Laplacian ≥ 20.0, Tissue ≥ 20%)<br>
                 2. <b>Layer 2:</b> Primary Malignancy Screening (CAMELYON16, τ = 0.5000)<br>
-                3. <b>Layer 3:</b> Histopathological Anomaly Profiling (BACH, NuCLS, BCSS)<br>
+                3. <b>Layer 3:</b> Exploratory Anomaly Proxies (Frozen EfficientNet-B0: BACH, NuCLS, BCSS)<br>
                 4. <b>Layer 4:</b> Grad-CAM Attention & Saliency Attribution
             </div>
             """,
@@ -902,6 +895,8 @@ if nav == "🔬 Patch Analysis":
             # ----------------------------------------------------------------------
             st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
             st.markdown("### 2. Primary prediction")
+            cal_temp_val = diag.get("metadata", {}).get("calibration_temperature", 1.0)
+            st.caption(f"Probabilities calibrated via validation temperature scaling (T = {cal_temp_val:.4f}).")
 
             # Determine Provisional Research Score Band (strictly provisional research score band, NOT clinical risk)
             if prob_val < 0.30:
@@ -1446,10 +1441,101 @@ if nav == "🔬 Patch Analysis":
                 )
 
             # ----------------------------------------------------------------------
-            # 6. RESEARCH REPORT EXPORT
+            # 6. FINAL CONCLUSION & UNIFIED ASSESSMENT (STANDALONE SECTION)
             # ----------------------------------------------------------------------
             st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
-            st.markdown("### 6. Research report export")
+            st.markdown("### 6. Final conclusion & unified assessment")
+
+            _comp_dict = st.session_state.get("patch_model_comparison") if isinstance(st.session_state.get("patch_model_comparison"), dict) else {}
+            _pm_dict = _comp_dict.get("per_model_results", {}) if isinstance(_comp_dict, dict) else {}
+            valid_models = [
+                (name, info) for name, info in _pm_dict.items()
+                if isinstance(info, dict) and info.get("status") == "SUCCESS"
+            ]
+            flagged_anoms = [
+                anom_data[k].get("name", k)
+                for k in ["ductal_distortion", "density_clusters", "tumor_necrosis"]
+                if k in anom_data and bool(anom_data[k].get("is_flagged", False))
+            ]
+            anom_sentence = (
+                f"Exploratory anomaly proxies exceeding threshold: <b>{', '.join(flagged_anoms)}</b>."
+                if flagged_anoms
+                else "No secondary exploratory anomaly proxy exceeded its calibrated threshold."
+            )
+
+            if valid_models:
+                n_total = len(valid_models)
+                scores_arr = np.array([float(info["score"]) for _, info in valid_models], dtype=float)
+                mal_votes = sum(1 for _, info in valid_models if info.get("is_malignant"))
+                norm_votes = n_total - mal_votes
+                mean_p = float(np.mean(scores_arr)) * 100.0
+                min_p = float(np.min(scores_arr)) * 100.0
+                max_p = float(np.max(scores_arr)) * 100.0
+                std_p = float(np.std(scores_arr)) * 100.0
+
+                if mal_votes == n_total:
+                    conc_title = "FINAL CONCLUSION: MALIGNANT (UNANIMOUS CONSENSUS)"
+                    conc_bg, conc_border, conc_accent = "#fef2f2", "#fecaca", "#dc2626"
+                    conc_badge = f"{mal_votes}/{n_total} Models Agree"
+                    conc_body = (
+                        f"All <b>{n_total}</b> architectures unanimously classify this patch as "
+                        f"<b>Metastatic Carcinoma</b> (mean score: <b>{mean_p:.1f}%</b>, range: {min_p:.1f}%–{max_p:.1f}%). "
+                        f"{anom_sentence} "
+                        f"<b>Recommended Next Step:</b> Prioritize this region for manual pathologist review and confirmatory evaluation."
+                    )
+                elif norm_votes == n_total:
+                    conc_title = "FINAL CONCLUSION: BENIGN / NORMAL (UNANIMOUS CONSENSUS)"
+                    conc_bg, conc_border, conc_accent = "#f0fdf4", "#bbf7d0", "#16a34a"
+                    conc_badge = f"{norm_votes}/{n_total} Models Agree"
+                    conc_body = (
+                        f"All <b>{n_total}</b> architectures unanimously classify this patch as "
+                        f"<b>Normal Lymph Node tissue</b> (mean tumor score: <b>{mean_p:.1f}%</b>, range: {min_p:.1f}%–{max_p:.1f}%). "
+                        f"No neoplastic evidence is flagged by the ensemble. "
+                        f"<b>Recommended Next Step:</b> Routine pathologist sign-out review."
+                    )
+                else:
+                    conc_title = (
+                        "FINAL CONCLUSION: LIKELY MALIGNANT (MODEL DISAGREEMENT)"
+                        if mal_votes > norm_votes
+                        else ("FINAL CONCLUSION: LIKELY BENIGN (MODEL DISAGREEMENT)" if norm_votes > mal_votes else "FINAL CONCLUSION: INCONCLUSIVE (TIED SPLIT)")
+                    )
+                    conc_bg, conc_border, conc_accent = "#fffbeb", "#fde68a", "#d97706"
+                    conc_badge = f"{mal_votes} Malignant vs {norm_votes} Benign"
+                    conc_body = (
+                        f"Models disagree ({mal_votes}/{n_total} Malignant vs {norm_votes}/{n_total} Normal; "
+                        f"mean score: <b>{mean_p:.1f}%</b>, range: {min_p:.1f}%–{max_p:.1f}%, std: {std_p:.1f}%). "
+                        f"{anom_sentence} "
+                        f"<b>Recommended Next Step:</b> Treat as uncertain and inspect manually."
+                    )
+            else:
+                conc_title = f"FINAL CONCLUSION: {'MALIGNANT' if is_malignant else 'BENIGN / NORMAL'} ({selected_model_arch})"
+                conc_bg, conc_border, conc_accent = ("#fef2f2", "#fecaca", "#dc2626") if is_malignant else ("#f0fdf4", "#bbf7d0", "#16a34a")
+                conc_badge = f"Primary Score: {prob_pct}"
+                conc_body = (
+                    f"The active model (<b>{selected_model_arch}</b>) predicts <b>{'Metastatic Carcinoma' if is_malignant else 'Normal Lymph Node tissue'}</b> "
+                    f"(calibrated P(Tumor) = <b>{prob_pct}</b>). {anom_sentence} "
+                    f"Run the 4-model comparison above for ensemble agreement."
+                )
+
+            patch_conc_html = (
+                f'<div style="background:{conc_bg}; border:1px solid {conc_border}; border-left:5px solid {conc_accent}; border-radius:10px; padding:16px 20px; margin-top:4px;">'
+                f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">'
+                f'<div style="font-size:0.94rem; font-weight:800; color:{conc_accent}; letter-spacing:0.02em;">{conc_title}</div>'
+                f'<span style="background:#ffffff; border:1px solid {conc_border}; color:{conc_accent}; font-size:0.74rem; font-weight:700; padding:2px 10px; border-radius:999px;">{conc_badge}</span>'
+                f'</div>'
+                f'<div style="font-size:0.86rem; color:#1e293b; line-height:1.55;">{conc_body}</div>'
+                f'<div style="font-size:0.78rem; color:#475569; margin-top:8px; padding-top:8px; border-top:1px solid rgba(0,0,0,0.08); line-height:1.45;">'
+                f'<b>Where is the anomaly / clinical action note:</b> This patch is a microscopic 224×224 crop, and the anomaly heads are global (patch-level) linear probes — they <b>do not</b> draw pixel-level boundaries or surgical margins inside a patch. For region-level hotspot mapping across the tissue, switch to <b>Whole-Slide Analysis</b>; surgical decisions always require pathologist review of the full slide and confirmatory staining (e.g., IHC).'
+                f'</div>'
+                f'</div>'
+            )
+            st.markdown(patch_conc_html, unsafe_allow_html=True)
+
+            # ----------------------------------------------------------------------
+            # 7. RESEARCH REPORT EXPORT
+            # ----------------------------------------------------------------------
+            st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
+            st.markdown("### 7. Research report export")
             st.caption("Export quantitative diagnostic findings, probability scores, and anomaly thresholds.")
 
             safe_name = Path(input_name).stem if input_name else "patch_sample"
@@ -1844,12 +1930,12 @@ elif nav == "🗺️ Whole-Slide Analysis":
             task_sub_caveat = f"Deep Learning Backbone: {selected_model_arch} (Pretrained + Fine-Tuned)"
 
         is_suspicious = ("Isolated Tumor Cells" in summary.get("slide_verdict", "") or "SUSPICIOUS" in summary.get("slide_verdict", ""))
-        staging_str = summary.get('metastasis_staging', 'Negative / Benign (pN0)')
+        staging_str = summary.get('metastasis_staging', 'No Significant Cluster (Heuristic Research Estimate — Not AJCC)')
 
         if is_mal:
-            # 1. Confirmed Malignant Metastasis (High Clinical Risk)
+            # 1. Flagged Malignant Spatial Cluster (High Model Score Band)
             pred_title = "METASTATIC CARCINOMA DETECTED"
-            pred_badge_text = "MALIGNANT TUMOR FOCUS (HIGH RISK)"
+            pred_badge_text = "MALIGNANT CLUSTER FLAGGED (HIGH SCORE)"
             pred_color = "#dc2626"
             pred_bg = "#fef2f2"
             pred_border = "#fecaca"
@@ -1857,18 +1943,18 @@ elif nav == "🗺️ Whole-Slide Analysis":
             risk_badge_bg = "#fee2e2"
             risk_badge_fg = "#dc2626"
             risk_badge_border = "#fecaca"
-            risk_strat = "High Clinical Risk"
+            risk_strat = "High Model Score Band"
             dominant_driver_str = summary['dominant_anomaly'] if summary['dominant_anomaly'] != "None" else "Malignant Invasive Focus"
             plain_interpretation = (
-                f"The deep learning screening pipeline ({selected_model_arch}) identified focal metastatic carcinoma covering "
-                f"<b>{burden_str}</b> of viable tissue ({summary['malignant_tiles']} / {summary['tissue_tiles']} tiles), satisfying the clinical "
-                f"metastatic boundary (AJCC 8th Ed. / CAMELYON16: cluster &ge; 4 tiles (~0.22 mm) or burden &ge; 5.0%; classified as <b>{staging_str}</b>). "
-                f"Primary morphological driver: <b>{dominant_driver_str}</b>."
+                f"The deep learning screening pipeline ({selected_model_arch}) flagged a malignant spatial cluster covering "
+                f"<b>{burden_str}</b> of viable tissue ({summary['malignant_tiles']} / {summary['tissue_tiles']} tiles), exceeding the heuristic "
+                f"research threshold (cluster &ge; 4 tiles or burden &ge; 5.0%; <b>{staging_str}</b>). "
+                f"Primary exploratory anomaly proxy: <b>{dominant_driver_str}</b>. Manual pathologist review required."
             )
         elif is_suspicious:
-            # 2. Equivocal / Isolated Tumor Cells (Intermediate Clinical Risk)
+            # 2. Small Focal Cluster (Equivocal — Intermediate Model Score Band)
             pred_title = "EQUIVOCAL / SUSPICIOUS FOCUS DETECTED"
-            pred_badge_text = "ISOLATED TUMOR CELLS / ITC (INTERMEDIATE RISK)"
+            pred_badge_text = "SMALL FOCAL CLUSTER (EQUIVOCAL)"
             pred_color = "#d97706"
             pred_bg = "#fffbeb"
             pred_border = "#fde68a"
@@ -1876,13 +1962,13 @@ elif nav == "🗺️ Whole-Slide Analysis":
             risk_badge_bg = "#fef3c7"
             risk_badge_fg = "#d97706"
             risk_badge_border = "#fde68a"
-            risk_strat = "Intermediate Clinical Risk"
+            risk_strat = "Intermediate Model Score Band"
             dominant_driver_str = summary['dominant_anomaly'] if summary['dominant_anomaly'] != "None" else "Focal Equivocal Activity"
             plain_interpretation = (
-                f"The deep learning screening pipeline ({selected_model_arch}) identified a focal equivocal cluster covering "
+                f"The deep learning screening pipeline ({selected_model_arch}) identified a small equivocal cluster covering "
                 f"<b>{burden_str}</b> of tissue ({summary['malignant_tiles']} tiles, max cluster {summary.get('max_cluster_tiles', 1)} tiles). "
-                f"This focus does not reach the micro-metastasis threshold (&ge; 4 tiles / 0.22 mm) and is staged under AJCC 8th Ed. as "
-                f"<b>{staging_str}</b>. Secondary review and reflex pan-cytokeratin (AE1/AE3) IHC recommended to confirm or rule out metastasis."
+                f"This focus does not reach the moderate cluster threshold (&ge; 4 tiles) and is labeled as "
+                f"<b>{staging_str}</b>. Secondary pathologist review recommended to distinguish artifact from focal lesion."
             )
         else:
             # 3. Preserved Benign / Normal Tissue (Low Clinical Risk)
@@ -1901,15 +1987,15 @@ elif nav == "🗺️ Whole-Slide Analysis":
             max_c_tiles = summary.get('max_cluster_tiles', 0)
             if n_mal_tiles > 0:
                 plain_interpretation = (
-                    f"The deep learning screening pipeline ({selected_model_arch}) confirmed benign tissue parenchyma across "
+                    f"The deep learning screening pipeline ({selected_model_arch}) indicated predominantly benign tissue parenchyma across "
                     f"{summary['tissue_tiles']} viable tissue tiles (baseline fraction {burden_str}). Because positive signals are scattered "
-                    f"single tiles with zero cohesive lesion clustering (max cluster: {max_c_tiles} tile, span ~{summary.get('max_cluster_span_mm', 0.11):.2f} mm), "
-                    f"they remain well within expected non-neoplastic stromal variation. Staged as <b>{staging_str}</b> with preserved architecture."
+                    f"single tiles without cohesive lesion clustering (max cluster: {max_c_tiles} tile, est. span ~{summary.get('max_cluster_span_mm', 0.11):.2f} mm), "
+                    f"they fall below the heuristic cluster threshold (<b>{staging_str}</b>). Manual pathologist review is still required."
                 )
             else:
                 plain_interpretation = (
-                    f"The deep learning screening pipeline ({selected_model_arch}) confirmed 100% benign tissue parenchyma across "
-                    f"{summary['tissue_tiles']} evaluated tissue tiles (0.00% tumor burden). Tissue architecture is preserved with zero neoplastic activity detected (pN0)."
+                    f"The deep learning screening pipeline ({selected_model_arch}) flagged no malignant tiles across "
+                    f"{summary['tissue_tiles']} evaluated tissue tiles (0.00% tumor burden). Research heuristic estimate: no significant cluster detected (manual review required)."
                 )
 
         # Clean, User-Friendly Diagnostic Card
@@ -1947,8 +2033,8 @@ elif nav == "🗺️ Whole-Slide Analysis":
             f'</div>'
             f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px; margin:10px 0; padding:10px 12px; background:rgba(255,255,255,0.7); border:1px solid rgba(0,0,0,0.06); border-radius:8px;">'
             f'<div>'
-            f'<div style="font-size:0.70rem; font-weight:700; text-transform:uppercase; color:#64748b;">Metastasis Staging (AJCC 8th Ed.):</div>'
-            f'<div style="font-size:0.84rem; font-weight:800; color:{pred_color}; margin-top:2px;">{summary.get("metastasis_staging", "Negative / Benign (pN0)")}</div>'
+            f'<div style="font-size:0.70rem; font-weight:700; text-transform:uppercase; color:#64748b;">Spatial Cluster Estimate (Heuristic — Not AJCC):</div>'
+            f'<div style="font-size:0.84rem; font-weight:800; color:{pred_color}; margin-top:2px;">{summary.get("metastasis_staging", "No Significant Cluster (Heuristic)")}</div>'
             f'<div style="font-size:0.68rem; color:#64748b; margin-top:2px;">Cluster Span: <b>{summary.get("max_cluster_tiles", 0)} tiles</b> (~{summary.get("max_cluster_span_mm", 0.0):.2f} mm)</div>'
             f'</div>'
             f'<div>'
@@ -1978,6 +2064,15 @@ elif nav == "🗺️ Whole-Slide Analysis":
             f'</div>'
         )
         st.markdown(card_html, unsafe_allow_html=True)
+
+        n_blurry_tiles = int(summary.get("blurry_tiles", 0))
+        if n_blurry_tiles > 0:
+            qc_burden_pct = summary.get("qc_passed_tumor_burden_pct", summary.get("tumor_burden_pct", 0.0))
+            st.warning(
+                f"⚠️ **Focus / QC Warning:** {n_blurry_tiles} of {summary['tissue_tiles']} tissue tiles failed the "
+                f"Laplacian sharpness gate (`< 20.0`) and are flagged `is_reliable = False`. "
+                f"QC-passed tissue burden (excluding blurry tiles): **{qc_burden_pct:.2f}%**."
+            )
 
         with st.expander("ℹ️ Understanding Whole-Slide Metrics: Tumor Burden vs. Slide Confidence, Anomaly Score & Risk Stratification", expanded=False):
             st.markdown(
@@ -2119,6 +2214,31 @@ elif nav == "🗺️ Whole-Slide Analysis":
                     st.session_state["active_mm_cache_key"] = mm_cache_key
             else:
                 multimodel_maps = st.session_state["wsi_multimodel_heatmaps"]
+
+            # Cross-model consensus & disagreement alert
+            consensus_res = compute_multimodel_consensus(
+                multimodel_maps=multimodel_maps,
+                wsi_rgb=wsi_result["wsi_rgb"],
+                tissue_mask=wsi_result["tissue_mask"],
+                alpha=wsi_alpha,
+                colormap_name=wsi_cmap,
+                blend_mode=blend_mode_param,
+            )
+            if consensus_res.get("status") == "AVAILABLE":
+                if consensus_res["disagreement_flag"]:
+                    st.warning(f"⚠️ **Cross-Model Disagreement Alert:** {consensus_res['disagreement_message']}")
+                else:
+                    st.success(f"✅ **Cross-Model Consensus:** {consensus_res['disagreement_message']}")
+                with st.expander("View Ensemble Consensus Heatmap (Mean of Available Models)", expanded=False):
+                    st.image(
+                        consensus_res["consensus_heatmap"],
+                        caption=(
+                            f"Ensemble Mean Probability Map ({consensus_res['n_models']} models) • "
+                            f"Majority Verdict: {consensus_res['consensus_verdict']} • "
+                            f"Mean Cross-Model Std: {consensus_res['mean_std_prob']:.3f}"
+                        ),
+                        use_container_width=True,
+                    )
 
             mm_row1_c1, mm_row1_c2 = st.columns(2, gap="medium")
             with mm_row1_c1:
@@ -2473,7 +2593,7 @@ elif nav == "🗺️ Whole-Slide Analysis":
                             texture_reason = "Physiological lymphoid follicles and germinal centers naturally feature densely packed normal lymphocytes."
                         else:
                             texture_reason = "Benign acellular connective tissue or histiocytic stroma can produce localized eosinophilic patterns."
-                        logic_note = f"Score reached baseline threshold ({sc_pct:.1f}% ≥ {tau_pct:.1f}%), but slide is confirmed Normal (pN0). {texture_reason} Conditioned on benign lymph node parenchyma, secondary probes evaluate non-neoplastic stromal texture."
+                        logic_note = f"Score reached baseline threshold ({sc_pct:.1f}% ≥ {tau_pct:.1f}%), but slide is predicted Normal (no significant cluster). {texture_reason} Exploratory proxy computed on frozen EfficientNet-B0 backbone (external breast datasets; not validated on CAMELYON16 ground truth)."
                     else:
                         status_text = "NEGATIVE (NORMAL TISSUE)"
                         status_badge_bg = "#dcfce7"
@@ -2524,9 +2644,75 @@ elif nav == "🗺️ Whole-Slide Analysis":
         st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
 
         # ----------------------------------------------------------------------
-        # 6. ADVANCED DIAGNOSTICS & EXPORT
+        # 6. FINAL CONCLUSION & UNIFIED SLIDE ASSESSMENT (STANDALONE SECTION)
         # ----------------------------------------------------------------------
-        st.markdown("### 6. Advanced diagnostics & export")
+        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+        st.markdown("### 6. Final conclusion & unified slide assessment")
+
+        wsi_mm_cached = st.session_state.get("wsi_multimodel_heatmaps") or {}
+        wsi_mm_avail = [
+            (arch, info) for arch, info in wsi_mm_cached.items()
+            if isinstance(info, dict) and info.get("status") == "AVAILABLE"
+        ]
+        if wsi_mm_avail:
+            wsi_v_counts = {}
+            for _, info in wsi_mm_avail:
+                vv = str(info.get("slide_verdict", "UNKNOWN"))
+                wsi_v_counts[vv] = wsi_v_counts.get(vv, 0) + 1
+            top_v, top_c = max(wsi_v_counts.items(), key=lambda kv: kv[1])
+            wsi_consensus_txt = (
+                f"Multi-model consensus: <b>{top_c}/{len(wsi_mm_avail)}</b> models report <b>{top_v}</b>"
+                + (" (disagreement detected — review discrepant regions carefully)." if len(wsi_v_counts) > 1 else " (unanimous agreement).")
+            )
+        else:
+            wsi_consensus_txt = "Run the 4-model heatmap comparison above to include cross-model agreement in this summary."
+
+        w_is_mal = bool(summary.get("is_slide_malignant", summary.get("is_malignant", False)))
+        w_verdict = str(summary.get("slide_verdict", "BENIGN / NORMAL"))
+        w_burden = float(summary.get("tumor_burden_pct", 0.0))
+        w_qc_burden = float(summary.get("qc_passed_tumor_burden_pct", w_burden))
+        w_dom = str(summary.get("dominant_anomaly", "None"))
+        w_cluster = int(summary.get("max_cluster_tiles", 0))
+        w_span = float(summary.get("max_cluster_span_mm", 0.0))
+        w_blur = int(summary.get("blurry_tiles", 0))
+
+        if w_is_mal:
+            wc_bg, wc_border, wc_accent = "#fef2f2", "#fecaca", "#dc2626"
+            wc_title = f"FINAL SLIDE CONCLUSION: {w_verdict}"
+            wc_action = "Priority manual pathologist review of flagged hotspot coordinates; export QuPath GeoJSON below to inspect exact regions on the slide."
+        elif "SUSPICIOUS" in w_verdict:
+            wc_bg, wc_border, wc_accent = "#fffbeb", "#fde68a", "#d97706"
+            wc_title = f"FINAL SLIDE CONCLUSION: {w_verdict}"
+            wc_action = "Secondary pathologist review recommended for the flagged focal cluster to rule out artifact or isolated tumor focus."
+        else:
+            wc_bg, wc_border, wc_accent = "#f0fdf4", "#bbf7d0", "#16a34a"
+            wc_title = f"FINAL SLIDE CONCLUSION: {w_verdict}"
+            wc_action = "No significant malignant cluster flagged by the model; routine pathologist sign-out review still required."
+
+        blur_note_html = f"Blurry tissue tiles flagged: <b>{w_blur}</b>. " if w_blur > 0 else ""
+        wsi_conc_html = (
+            f'<div style="background:{wc_bg}; border:1px solid {wc_border}; border-left:5px solid {wc_accent}; border-radius:10px; padding:16px 20px; margin-bottom:14px;">'
+            f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">'
+            f'<div style="font-size:0.94rem; font-weight:800; color:{wc_accent};">{wc_title}</div>'
+            f'<span style="background:#ffffff; border:1px solid {wc_border}; color:{wc_accent}; font-size:0.74rem; font-weight:700; padding:2px 10px; border-radius:999px;">Burden: {w_burden:.2f}% (QC-passed: {w_qc_burden:.2f}%)</span>'
+            f'</div>'
+            f'<div style="font-size:0.86rem; color:#1e293b; line-height:1.55;">'
+            f'Largest contiguous flagged cluster: <b>{w_cluster} tiles</b> (est. span ~{w_span:.2f} mm). '
+            f'Dominant exploratory anomaly proxy: <b>{w_dom}</b>. '
+            f'{blur_note_html}{wsi_consensus_txt}<br>'
+            f'<b>Recommended Next Step:</b> {wc_action}'
+            f'</div>'
+            f'<div style="font-size:0.76rem; color:#475569; margin-top:8px; padding-top:8px; border-top:1px solid rgba(0,0,0,0.08);">'
+            f'<i>Research heuristic cluster summary (not AJCC staging or standalone diagnosis). Surgical/clinical margins require pathologist review and confirmatory staining (e.g., IHC).</i>'
+            f'</div>'
+            f'</div>'
+        )
+        st.markdown(wsi_conc_html, unsafe_allow_html=True)
+
+        # ----------------------------------------------------------------------
+        # 7. ADVANCED DIAGNOSTICS & EXPORT
+        # ----------------------------------------------------------------------
+        st.markdown("### 7. Advanced diagnostics & export")
         st.caption("Download quantitative analysis reports, tile coordinates, and QuPath-compatible annotations.")
 
         safe_wsi_name = Path(wsi_source_name).stem if wsi_source_name else "slide_report"
